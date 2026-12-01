@@ -1,0 +1,175 @@
+// 받는 곳: https://issuecat.com/sdk/IssuecatUsage.kt · 안내: https://issuecat.com/install/mobile/android.md
+// 옛 이름 Munjaekok(패키지 net.hiniki.cuelen): 이미 붙은 앱은 옛 주소 /sdk/Munjaekok.kt로 다시 받으면 코드를 고치지 않아도 그대로 돕니다.
+// 이 파일로 바꾸면 import만 새 패키지로 고치고 Munjaekok.… 코드는 그대로 둬도 됩니다(맨 아래 「옛 코드 호환」). 옛 파일(Munjaekok.kt)은 지웁니다.
+// 상담창(Issuecat.kt)도 넣었다면 Issuecat.identify·Issuecat.reset 한 번으로 여기도 같이 바뀝니다(이 파일의 identify·reset을 따로 안 불러도 됩니다).
+package com.issuecat
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.os.Process
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.UUID
+
+/** IssueChat 이용 기록 보내기 — 안드로이드 기본 도구만 씁니다(라이브러리 없음). 파일 하나를 앱에 넣습니다. 어느 스레드에서 불러도 됩니다(flush만 화면 스레드 밖에서). */
+object IssuecatUsage {
+    private var endpoint = ""
+    private var app = ""
+    private var userAgent = ""
+    private var deviceId = ""
+    private var userId: String? = null
+    private var stopped = false
+    private var sessionId = UUID.randomUUID().toString()   // 앱을 켤 때마다 새 방문
+    private val pending = mutableListOf<JSONObject>()
+    private var prefs: android.content.SharedPreferences? = null   // 못 보낸 줄은 기기에 남아 앱을 다시 켜도 보냅니다
+    private var linkedUser: SharedPreferences? = null
+    /** 상담창 SDK(Issuecat.kt)의 로그인·로그아웃을 듣는다 — SharedPreferences는 듣는 것을 약하게 쥐어서 여기 쥐어 둡니다 */
+    private val linkedListener = SharedPreferences.OnSharedPreferenceChangeListener { sp, key -> if (key == null || key == "user") followLinked(sp, onlyLogin = false) }
+
+    private var test = false
+
+    /**
+     * 앱이 켜질 때 한 번(Application.onCreate). userAgent는 앱 이름이 든 값(okhttp·curl 같은 기본 이름표는 로봇으로 셉니다).
+     * test = true면 이 기기의 행동·녹화가 설치 확인 시험 기록으로 갑니다 — 고객 숫자에 안 섞이고 check의 test로 셉니다. 개발 판에서만 켭니다(예: BuildConfig.DEBUG).
+     * 상담창 SDK를 Issuecat.configure(…, test = true)로 열었으면 여기는 안 켜도 같이 시험입니다.
+     */
+    @Synchronized
+    fun configure(context: Context, origin: String, installKey: String, app: String, userAgent: String, test: Boolean = false) {
+        endpoint = "${origin.trimEnd('/')}/v1/ingest/t/$installKey/e"
+        this.app = app
+        this.userAgent = userAgent
+        this.test = test
+        val prefs = context.getSharedPreferences(IssuecatUsageOld.PREFS, Context.MODE_PRIVATE)
+        this.prefs = prefs
+        deviceId = prefs.getString("device", null) ?: UUID.randomUUID().toString().also {
+            prefs.edit().putString("device", it).apply()   // 기기 번호: 처음 한 번 만들어 저장
+        }
+        val saved = JSONArray(prefs.getString("pending", "[]"))
+        for (k in 0 until saved.length()) pending.add(saved.getJSONObject(k))
+        if (linkedUser == null) {
+            val sp = context.getSharedPreferences(IssuecatUsageOld.USER_PREFS, Context.MODE_PRIVATE)
+            linkedUser = sp
+            sp.registerOnSharedPreferenceChangeListener(linkedListener)
+            followLinked(sp, onlyLogin = true)   // 상담창 SDK가 이 실행에서 먼저 로그인을 알렸으면 지금 그 사람을 집습니다
+        }
+    }
+
+    /** 상담창 SDK가 이 실행에서 시험 표시를 켰나(나누는 자리의 "test" — 지난 실행 값은 pid로 거릅니다) */
+    private fun linkedTestOn(): Boolean {
+        val t = linkedUser?.getString("test", null)?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return false
+        return t.optInt("pid") == Process.myPid() && t.optBoolean("on")
+    }
+
+    /** 상담창 SDK가 적은 로그인 상태를 따라갑니다. 지난 실행에 적힌 것(pid가 다름)은 안 집습니다. */
+    private fun followLinked(sp: SharedPreferences, onlyLogin: Boolean) {
+        val u = sp.getString("user", null)?.let { runCatching { JSONObject(it) }.getOrNull() }
+        if (u != null && u.optInt("pid") == Process.myPid() && u.optString("id").isNotEmpty()) {
+            identify(u.getString("id"), email = u.optString("email").ifEmpty { null }, name = u.optString("name").ifEmpty { null })
+        } else if (u == null && !onlyLogin) reset()
+    }
+
+    /** 행동 하나를 쌓습니다. path는 화면 이름(예: "/home"). */
+    @Synchronized
+    fun track(name: String, path: String = "", props: Map<String, Any?>? = null) {
+        if (stopped) return
+        val event = JSONObject()
+            .put("n", name)
+            .put("t", System.currentTimeMillis())
+            .put("p", path)
+            .put("i", UUID.randomUUID().toString())        // 행동 번호: 같은 번호를 다시 보내도 한 번만 저장됩니다
+            .put("s", sessionId)                           // 줄마다 그때의 방문·기기와
+            .put("u", userId ?: JSONObject.NULL)           // 사람 — 로그아웃·다음 실행 뒤에 보내도 그대로입니다
+        if (deviceId.isNotEmpty()) event.put("a", deviceId)
+        if (props != null) event.put("x", JSONObject(props))
+        pending.add(event)
+        savePending()
+    }
+
+    /** 쌓인 줄을 기기에 적습니다(synchronized 안에서만 부릅니다) */
+    private fun savePending() { prefs?.edit()?.putString("pending", JSONArray(pending).toString())?.apply() }
+
+    fun screen(path: String, title: String? = null) =
+        track("\$pageview", path, title?.let { mapOf("title" to it) })
+
+    /** 로그인한 사람을 알립니다. 이 뒤에 쌓는 줄의 u에 실립니다. 같은 사람을 다시 알리면 건너뜁니다(상담창 SDK와 둘 다 불러도 \$identify는 한 번). */
+    @Synchronized
+    fun identify(id: String, email: String? = null, name: String? = null) {
+        if (userId == id) return
+        userId = id
+        track("\$identify", props = mapOf("user_id" to id, "email" to email, "name" to name).filterValues { it != null })
+    }
+
+    /** 로그아웃: 웹과 같이 새 고객(새 기기 번호·새 방문)으로 시작합니다. 앞 사람의 쌓인 줄은 그 사람·방문 그대로 나갑니다. 이미 로그아웃한 뒤면 건너뜁니다 */
+    @Synchronized
+    fun reset() {
+        if (userId == null) return
+        track("\$logout")                                  // 로그아웃 줄은 나가는 사람·방문으로 남습니다
+        userId = null
+        sessionId = UUID.randomUUID().toString()
+        deviceId = UUID.randomUUID().toString()
+        prefs?.edit()?.putString("device", deviceId)?.apply()
+    }
+
+    /** 이 기기·이 방문의 번호입니다. 신고 보내기(IssuecatReport.kt)가 신고에 실어서, 운영자가 신고에서 이 방문의 신고 전 행동으로 바로 갑니다. */
+    val ids: Pair<String, String> @Synchronized get() = deviceId to sessionId
+
+    /**
+     * 쌓인 행동을 보냅니다. 화면 스레드가 아닌 곳에서 부릅니다(예: Thread { IssuecatUsage.flush() }.start()).
+     * 응답 코드를 돌려줍니다(0은 인터넷 없음, null은 보낼 것 없음).
+     */
+    fun flush(): Int? {
+        val (batch, body) = synchronized(this) {
+            if (stopped || endpoint.isEmpty() || pending.isEmpty()) return null
+            val take = pending.take(500)
+            repeat(take.size) { pending.removeAt(0) }
+            savePending()
+            val json = JSONObject()
+                .put("v", 1).put("app", app).put("a", deviceId).put("s", sessionId).put("w", sessionId)
+                .put("u", userId ?: JSONObject.NULL)
+                .put("sent", System.currentTimeMillis())
+                .put("e", JSONArray(take))
+                .apply { if (test || linkedTestOn()) put("test", true) }
+                .toString()
+            take to json
+        }
+        val status = try {
+            val conn = URL(endpoint).openConnection() as HttpURLConnection
+            try {
+                conn.requestMethod = "POST"
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.setRequestProperty("User-Agent", userAgent)
+                conn.outputStream.use { it.write(body.toByteArray()) }
+                conn.responseCode
+            } finally {
+                conn.disconnect()
+            }
+        } catch (e: IOException) {
+            0
+        }
+        synchronized(this) {
+            when (status) {
+                401, 403 -> { stopped = true; pending.clear(); savePending() }   // 모르는 설치키·꺼진 서비스: 더 보내도 같습니다
+                in 200..299, 400, 413 -> Unit                      // 성공, 또는 이 묶음은 받을 수 없어서 버립니다
+                else -> { pending.addAll(0, batch); savePending() }  // 인터넷 없음·408·429·5xx: 나중에 같은 행동 번호로 다시
+            }
+        }
+        return status
+    }
+}
+
+// ---- 옛 코드 호환 — 앞 판(옛 이름 Cuelen·문제콕) 앱 코드·파일과 섞여도 돌게 하는 이름을 여기 모읍니다.
+
+/** 옛 이름(Munjaekok) — 앞 판 코드의 Munjaekok.configure·Munjaekok.track 같은 줄이 import만 바꾸면 그대로 돌아갑니다 */
+typealias Munjaekok = IssuecatUsage
+
+/** 저장 자리 이름 — 앞 판이 쓰던 값 그대로입니다. 바꾸면 기기 번호·못 보낸 줄·상담창과 나누는 로그인 상태를 잃습니다. */
+private object IssuecatUsageOld {
+    /** 이 파일의 자리: 기기 번호("device")·못 보낸 줄("pending") */
+    const val PREFS = "munjaekok"
+    /** 상담창 SDK(Issuecat.kt·앞 판 Cuelen.kt)와 나누는 자리 — 지금 로그인 상태("user")·시험 표시("test") */
+    const val USER_PREFS = "cuelen.user"
+}
