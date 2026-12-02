@@ -10,7 +10,7 @@ import java.net.URLEncoder
 import java.util.UUID
 
 /**
- * IssueChat 답 받기 — 앱이 보낸 신고의 운영자 답을 읽고, 답장하고, 새 답 수를 묻습니다. 화면 스레드가 아닌 곳에서 부릅니다.
+ * Issuecat 답 받기 — 앱이 보낸 신고의 운영자 답을 읽고, 답장하고, 새 답 수를 묻습니다. 화면 스레드가 아닌 곳에서 부릅니다.
  * 신고를 보낼 때 받은(또는 만든) reportId·threadKey를 앱 저장소에 두고 여기에 넘깁니다. threadKey는 그 대화 하나만 여는 비밀입니다.
  */
 object IssuecatInbox {

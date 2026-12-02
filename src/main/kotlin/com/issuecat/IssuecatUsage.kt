@@ -14,7 +14,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
 
-/** IssueChat 이용 기록 보내기 — 안드로이드 기본 도구만 씁니다(라이브러리 없음). 파일 하나를 앱에 넣습니다. 어느 스레드에서 불러도 됩니다(flush만 화면 스레드 밖에서). */
+/** Issuecat 이용 기록 보내기 — 안드로이드 기본 도구만 씁니다(라이브러리 없음). 파일 하나를 앱에 넣습니다. 어느 스레드에서 불러도 됩니다(flush만 화면 스레드 밖에서). */
 object IssuecatUsage {
     private var endpoint = ""
     private var app = ""

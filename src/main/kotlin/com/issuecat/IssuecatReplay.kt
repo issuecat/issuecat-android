@@ -33,7 +33,7 @@ import java.util.Collections
 import java.util.WeakHashMap
 
 /**
- * IssueChat 앱 화면 녹화 — 화면이 바뀌면 1초에 한 장까지 화면 그림(JPEG)을 찍어 5초마다 보냅니다. 안드로이드 기본 도구만 씁니다(라이브러리 없음).
+ * Issuecat 앱 화면 녹화 — 화면이 바뀌면 1초에 한 장까지 화면 그림(JPEG)을 찍어 5초마다 보냅니다. 안드로이드 기본 도구만 씁니다(라이브러리 없음).
  * 행동 보내기(IssuecatUsage.kt)와 같은 방문 번호로 보내야 운영 화면에서 한 방문의 녹화와 한 일이 같이 보입니다.
  * 비밀번호 칸(inputType password·autofillHints password/카드번호)은 저절로, 그 밖에 가릴 뷰(카드번호·API 키를 보이는 칸·라벨)는
  * hide(view)로 주면 그림을 만들 때 검게 칠합니다 — 그 글자는 기기 밖으로 나가지 않습니다.
@@ -206,8 +206,10 @@ object IssuecatReplay {
         visitId = now
     }
 
+    private var fullVisit = "" // 녹화 상한(402)을 받은 방문 — 그 방문 동안은 안 보냅니다(work 스레드)
+
     private fun post(events: JSONArray, q: Int, session: String) {
-        if (session.isEmpty() || endpoint.isEmpty()) return
+        if (session.isEmpty() || endpoint.isEmpty() || session == fullVisit) return
         var first = Long.MAX_VALUE; var last = 0L
         for (i in 0 until events.length()) { val t = events.getJSONObject(i).getLong("timestamp"); first = minOf(first, t); last = maxOf(last, t) }
         val enc = { s: String -> URLEncoder.encode(s, "UTF-8") }
@@ -225,6 +227,7 @@ object IssuecatReplay {
         } catch (e: IOException) { 0 }
         when (status) {
             401, 403 -> { stopped = true; running = false; pending.clear() }   // 모르는 설치키·꺼진 서비스: 더 보내도 같습니다
+            402 -> { fullVisit = session; if (visitId == session) pending.clear() }  // 이달 녹화 상한: 이 방문 동안은 녹화를 보내지 않습니다(다음 방문은 다시 해 봅니다)
             in 200..299, 400, 413 -> Unit                                      // 받았거나, 이 조각은 받을 수 없어서 버립니다
             else -> work.postDelayed({ if (!stopped) post(events, q, session) }, 10_000) // 인터넷 없음·408·429·5xx: 같은 방문·같은 순번으로 다시
         }

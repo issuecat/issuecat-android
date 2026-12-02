@@ -7,7 +7,7 @@ import java.net.URL
 import java.net.URLEncoder
 
 /**
- * IssueChat 답 푸시 — 운영자가 답하면 IssueChat이 내 앱으로 「답이 왔어요」 푸시(FCM)를 보냅니다. 앱은 기기 토큰을 대화에 등록하기만 합니다.
+ * Issuecat 답 푸시 — 운영자가 답하면 Issuecat이 내 앱으로 「답이 왔어요」 푸시(FCM)를 보냅니다. 앱은 기기 토큰을 대화에 등록하기만 합니다.
  * 서비스 설정 「앱 고객에게 푸시」에 Firebase 서비스 계정 JSON을 먼저 올립니다. 주소·설치키는 IssuecatInbox의 값을 같이 씁니다. 화면 스레드가 아닌 곳에서 부릅니다.
  */
 object IssuecatPush {
@@ -29,7 +29,7 @@ object IssuecatPush {
         post("/v1/ingest/threads/push/remove", JSONObject().put("installKey", IssuecatInbox.installKey).put("token", token))
     }
 
-    /** 받은 푸시(RemoteMessage.data, 또는 알림을 눌러 연 Intent의 extras)가 IssueChat 답 푸시인가 */
+    /** 받은 푸시(RemoteMessage.data, 또는 알림을 눌러 연 Intent의 extras)가 Issuecat 답 푸시인가 */
     fun isIssuecatPush(data: Map<String, String?>): Boolean = (data["issuecat"] ?: data[OLD_PUSH_MARK]) == "reply"
 
     /** 누르면 열 대화 화면 주소(Custom Tabs·웹뷰로 엽니다). threadId는 신고 번호입니다 — 직접 그리는 앱은 그 번호로 IssuecatInbox.thread를 부릅니다. */

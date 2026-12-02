@@ -8,7 +8,7 @@ plugins {
 }
 
 group = "com.issuecat"
-version = "1.1.0"
+version = "1.2.0"
 
 android {
     namespace = "com.issuecat"
@@ -29,7 +29,7 @@ afterEvaluate {
                 version = project.version.toString()
                 pom {
                     name.set("Issuecat for Android")
-                    description.set("IssueChat in-app inquiry window, usage tracking and replies for Android apps")
+                    description.set("Issuecat in-app inquiry window, usage tracking and replies for Android apps")
                     url.set("https://github.com/issuecat/issuecat-android")
                     licenses { license { name.set("MIT License"); url.set("https://opensource.org/licenses/MIT") } }
                     developers { developer { id.set("issuecat"); name.set("JOJI COMPANY"); url.set("https://issuecat.com") } }

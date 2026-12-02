@@ -20,7 +20,7 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
 
-/** IssueChat 신고 보내기 — 앱 안의 「문제 신고」 단추가 부르는 파일 하나입니다(라이브러리 없음). */
+/** Issuecat 신고 보내기 — 앱 안의 「문제 신고」 단추가 부르는 파일 하나입니다(라이브러리 없음). */
 object IssuecatReport {
     private var endpoint = ""
     private var installKey = ""
@@ -100,7 +100,7 @@ object IssuecatReport {
     fun send(
         summary: String, screenshot: ByteArray? = null, screen: String = "", email: String? = null,
         context: Map<String, String> = emptyMap(), reportId: String = UUID.randomUUID().toString(),
-        threadKey: String = newThreadKey(),
+        threadKey: String = newThreadKey(), files: List<String> = emptyList(),
     ): Outcome {
         if (endpoint.isEmpty()) return Outcome(0, reportId, threadKey = threadKey)
         val info = mutableMapOf("app" to app, "device" to "${Build.MANUFACTURER} ${Build.MODEL}", "os" to "Android ${Build.VERSION.RELEASE}")
@@ -119,6 +119,7 @@ object IssuecatReport {
         if (screenshot != null) {
             body.put("attachment", JSONObject().put("mime", "image/jpeg").put("dataBase64", Base64.encodeToString(screenshot, Base64.NO_WRAP)))
         }
+        if (files.isNotEmpty()) body.put("files", JSONArray(files))                  // attach(…)가 준 번호들
         visit?.invoke()?.let { (device, session) ->
             body.put("visit", JSONObject().put("anonId", device).put("sessionId", session).put("windowId", session))
         }
@@ -140,6 +141,36 @@ object IssuecatReport {
             }
         } catch (e: IOException) {
             Outcome(0, reportId, threadKey = threadKey)
+        }
+    }
+
+    /**
+     * 파일 하나를 먼저 올리고 번호를 받습니다(send의 files에 넣습니다 — 사진·파일 합쳐 10개, 파일 하나 40MB). 몸은 파일 그대로, 이름은 헤더. 종류는 가리지 않습니다.
+     * send처럼 화면 스레드가 아닌 곳에서 부릅니다. 40MB를 넘으면(413) 또는 실패하면 null. durationMs는 영상 길이(운영 화면 배지에만 씁니다).
+     */
+    fun attach(name: String, data: ByteArray, mime: String = "application/octet-stream", durationMs: Long? = null): String? {
+        if (endpoint.isEmpty()) return null
+        return try {
+            val conn = URL(endpoint.replace("/v1/ingest/reports", "/v1/ingest/files")).openConnection() as HttpURLConnection
+            try {
+                conn.requestMethod = "POST"
+                conn.doOutput = true
+                conn.connectTimeout = 15_000
+                conn.readTimeout = 120_000
+                conn.setFixedLengthStreamingMode(data.size)
+                conn.setRequestProperty("Content-Type", mime)
+                conn.setRequestProperty("x-issuecat-key", installKey)
+                conn.setRequestProperty("x-issuecat-file", URLEncoder.encode(name, "UTF-8").replace("+", "%20"))
+                if (durationMs != null) conn.setRequestProperty("x-issuecat-duration", durationMs.toString())
+                conn.setRequestProperty("User-Agent", userAgent)
+                conn.outputStream.use { it.write(data) }
+                if (conn.responseCode != 201) return null
+                JSONObject(conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }).optString("fileId").ifEmpty { null }
+            } finally {
+                conn.disconnect()
+            }
+        } catch (e: IOException) {
+            null
         }
     }
 

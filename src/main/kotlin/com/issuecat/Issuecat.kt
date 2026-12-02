@@ -1,16 +1,19 @@
-// IssueChat 문의 창 — 앱에 이 파일 하나를 넣고 한 줄로 엽니다. (Android 7.0+/API 24+, 의존성 없음 — androidx 없이도 됩니다)
+// Issuecat 문의 창 — Gradle 패키지 com.issuecat:issuecat-android로 넣고 한 줄로 엽니다. (Android 7.0+/API 24+, 의존성 없음 — androidx 없이도 됩니다)
 //
 //   Issuecat.configure(this, installKey = "INSTALL_KEY")   // Application.onCreate 또는 첫 Activity에서 한 번
 //   Issuecat.open(activity)                                // 「문의하기」 단추에서
 //
-// 화면(첫 화면·문의하기·문제 신고하기, 서비스 이름·색, 지난 문의, 답장)은 IssueChat이 웹에서 그대로 줍니다 — 운영 화면에서 바꾸면 앱을 다시 내지 않아도 바뀝니다.
+// 흔들어 신고(기본 켬): 휴대폰을 흔들면 앞에 있는 화면(Activity) 위에 신고 창(open(kind = "report"))이 지금 화면 그림을 싣고 열립니다 — Luciq(옛 Instabug)·Shake SDK처럼.
+//   가속도 센서로 받고(권한 없음), 화면이 앞에 있을 때만 센서를 켭니다. 끄려면 configure(…, shake = false).
+//
+// 화면(첫 화면·문의하기·문제 신고하기, 서비스 이름·색, 지난 문의, 답장)은 Issuecat이 웹에서 그대로 줍니다 — 운영 화면에서 바꾸면 앱을 다시 내지 않아도 바뀝니다.
 // 이 파일은 그 화면을 화면 전체 웹뷰로 띄우고, 앱 화면 그림·대화 열쇠·안 읽은 답 수·푸시 토큰·망이 끊겨 못 보낸 문의만 주고받습니다.
 // 사진 붙이기: 화면의 클립 단추를 누르면 이 파일이 안드로이드 사진 고르기 창을 띄웁니다(한 번에 10장까지) — 앱이 따로 할 일·권한·FileProvider는 없습니다.
 //   카메라 줄은 내지 않습니다: 매니페스트에 CAMERA를 적고 아직 허락받지 않은 앱이 카메라를 띄우면 SecurityException으로 죽기 때문입니다(카메라 앱으로 찍은 사진은 고르기 창에서 고릅니다).
 // 앱 매니페스트에 <uses-permission android:name="android.permission.INTERNET"/>가 있어야 합니다.
 // 넣는 곳: app/src/main/java/com/issuecat/Issuecat.kt (패키지 com.issuecat — 쓰는 파일에서 import com.issuecat.Issuecat)
 // 받는 곳: https://issuecat.com/sdk/Issuecat.kt · 안내: https://issuecat.com/install/mobile/android.md
-// 보낼 곳: configure에 baseURL을 빼면 IssueChat 운영 주소(https://issuecat.com)로 보냅니다 — 시험 서버·자기 서버를 쓰면 baseURL을 꼭 적으세요(위 주소들도 운영 주소 기준).
+// 보낼 곳: configure에 baseURL을 빼면 Issuecat 운영 주소(https://issuecat.com)로 보냅니다 — 시험 서버·자기 서버를 쓰면 baseURL을 꼭 적으세요(위 주소들도 운영 주소 기준).
 // 이용 기록(IssuecatUsage.kt)도 넣었다면 Issuecat.identify·Issuecat.reset 한 번으로 그쪽도 같이 바뀝니다.
 // 옛 이름 Cuelen(패키지 net.hiniki.cuelen): 이미 붙은 앱은 옛 주소 /sdk/Cuelen.kt로 다시 받으면 앱의 Cuelen.… 코드를 고치지 않아도 그대로 돕니다(맨 아래 「옛 코드 호환」).
 // 이 파일로 바꿀 때 옛 파일(Cuelen.kt)은 지워요 — 같이 두면 문의 창이 둘이 돼 저장한 대화·로그인이 갈라져요.
@@ -28,6 +31,10 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -63,7 +70,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 object Issuecat {
-    const val VERSION = "1.1.0"
+    const val VERSION = "1.2.0"
 
     private val main = Handler(Looper.getMainLooper())
     private lateinit var appContext: Context
@@ -83,6 +90,10 @@ object Issuecat {
     private var accent: String? = null
     private var accentDark: String? = null
     private var locale: String? = null
+    private var shake = true
+    /** 앞에 있는 화면 — 흔들림 센서는 이 화면이 앞에 있을 때만 켠다 */
+    private var shakeHost: Activity? = null
+    private var shakeOn = false
 
     // ---- 공개 API
 
@@ -91,10 +102,11 @@ object Issuecat {
      *  test = true면 이 앱이 보내는 문의가 신고함에 「시험」으로 들어갑니다 — 운영자 알림·손님 숫자에 안 섞입니다. 설치를 확인하는 동안만 켜고 내놓을 판에서는 뺍니다(예: BuildConfig.DEBUG).
      *  이용 기록(IssuecatUsage.kt)도 넣었다면 그쪽 행동·녹화도 같이 시험 기록으로 갑니다(check의 test).
      *  accent: 문의 창 강조색(앱 색, 예 "#0b6ef6"). accentDark: 어두운 화면에서만 쓸 색. 안 주면 운영 화면 서비스 설정의 색입니다.
-     *  locale: 창의 말("ko"·"en"). 안 주면 앱이 지금 쓰는 말(여는 Activity의 로캘 — 앱별 언어 설정도 따릅니다). */
+     *  locale: 창의 말("ko"·"en"). 안 주면 앱이 지금 쓰는 말(여는 Activity의 로캘 — 앱별 언어 설정도 따릅니다).
+     *  shake: 흔들어 신고(기본 true) — 휴대폰을 흔들면 신고 창이 열립니다(1초에 한 번). false면 흔들어도 안 엽니다(open은 그대로). */
     @JvmStatic
     @JvmOverloads
-    fun configure(context: Context, installKey: String, baseURL: String = "https://issuecat.com", app: String? = null, capture: Boolean = true, test: Boolean = false, accent: String? = null, accentDark: String? = null, locale: String? = null) {
+    fun configure(context: Context, installKey: String, baseURL: String = "https://issuecat.com", app: String? = null, capture: Boolean = true, test: Boolean = false, accent: String? = null, accentDark: String? = null, locale: String? = null, shake: Boolean = true) {
         val first = !this::appContext.isInitialized
         appContext = context.applicationContext
         this.installKey = installKey
@@ -105,6 +117,8 @@ object Issuecat {
         this.accent = accent
         this.accentDark = accentDark
         this.locale = locale
+        this.shake = shake
+        if (shake) shakeHost?.let { startShake() } else stopShake()
         // 이용 기록(IssuecatUsage.kt)에 시험 표시를 알린다 — 이 실행의 pid와 함께(지난 실행 값은 그쪽이 안 집는다)
         appContext.getSharedPreferences(IssuecatOld.USER_PREFS, Context.MODE_PRIVATE).edit()
             .putString("test", JSONObject().put("on", test).put("pid", Process.myPid()).toString()).apply()
@@ -185,7 +199,7 @@ object Issuecat {
     /**
      * 답 푸시 토큰(Firebase면 platform "fcm", APNs면 "apns"). 이 기기에 저장해 두고(앱을 다시 켜도) 보낸 문의마다 겁니다.
      * 운영자가 서비스 설정 「앱 고객에게 푸시」에 그 열쇠를 아직 안 올렸으면 서버가 ready:false로 답합니다(등록은 됨, 푸시는 안 감) —
-     * 그때 onPushReady에 false가 오고, 한 번 Logcat(태그 IssueChat)에 경고를 찍습니다.
+     * 그때 onPushReady에 false가 오고, 한 번 Logcat(태그 Issuecat)에 경고를 찍습니다.
      */
     @JvmStatic
     @JvmOverloads
@@ -237,7 +251,7 @@ object Issuecat {
         refreshUnread()
     }
 
-    /** 받은 푸시(FCM data)가 IssueChat 답이면 그 신고 번호 — Issuecat.open(activity, thread)에 줍니다. */
+    /** 받은 푸시(FCM data)가 Issuecat 답이면 그 신고 번호 — Issuecat.open(activity, thread)에 줍니다. */
     @JvmStatic
     fun threadId(fromPush: Map<String, String>): String? = if ((fromPush["issuecat"] ?: fromPush[IssuecatOld.PUSH_MARK]) == "reply") fromPush["threadId"] else null
 
@@ -441,7 +455,7 @@ object Issuecat {
                 if (id.isNotEmpty() && path.startsWith("/v1/ingest/") && body.isNotEmpty()) outboxSave(outbox().filter { it.optString("id") != id } + JSONObject().put("id", id).put("path", path).put("body", body).put("who", whoKey()))
             }
             "dequeued" -> m.optString("id").takeIf { it.isNotEmpty() }?.let { id -> outboxSave(outbox().filter { it.optString("id") != id }) }
-            // 창 아래 IssueChat 표시 등: 문의 창 안에서 넘어가지 않게 바깥 브라우저로
+            // 창 아래 Issuecat 표시 등: 문의 창 안에서 넘어가지 않게 바깥 브라우저로
             "open-url" -> Uri.parse(m.optString("url")).takeIf { it.scheme == "https" || it.scheme == "http" }?.let { u ->
                 runCatching { s.owner.startActivity(Intent(Intent.ACTION_VIEW, u)) }
             }
@@ -500,7 +514,7 @@ object Issuecat {
             val ready = res.optBoolean("ready", true)
             if (!ready && !warnedNotReady) {
                 warnedNotReady = true
-                Log.w("Issuecat", "푸시 열쇠가 아직 없어요(ready:false) — 토큰은 등록됐지만 답 푸시는 안 가요. 운영자가 「설정」 → 「알림」 탭 → 「앱 고객에게 푸시」에 ${if (p.second == "apns") "APNs 키(.p8)" else "FCM 서비스 계정 JSON"}을 올리면 가요.")
+                Log.w("Issuecat", "푸시 열쇠가 아직 없어요(ready:false) — 토큰은 등록됐지만 답 푸시는 안 가요. 운영자가 「설정」 → 「알림」 탭 → 「앱 고객 푸시」 → 「앱 고객에게 푸시」에 ${if (p.second == "apns") "APNs 키(.p8)" else "FCM 서비스 계정 JSON"}을 올리면 가요.")
             }
             pushReadyCallback?.invoke(ready)
         }
@@ -551,12 +565,40 @@ object Issuecat {
         app.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
             override fun onActivityStarted(a: Activity) { if (started++ == 0) { refreshUnread(); flushOutbox(); syncPerson() } }
             override fun onActivityStopped(a: Activity) { started = max(0, started - 1); if (started == 0) main.removeCallbacks(pollTick) }
-            override fun onActivityResumed(a: Activity) {}
-            override fun onActivityPaused(a: Activity) {}
+            override fun onActivityResumed(a: Activity) { shakeHost = a; startShake() }
+            override fun onActivityPaused(a: Activity) { if (shakeHost === a) { stopShake(); shakeHost = null } }
             override fun onActivityCreated(a: Activity, b: Bundle?) {}
             override fun onActivitySaveInstanceState(a: Activity, b: Bundle) {}
             override fun onActivityDestroyed(a: Activity) { if (screen?.owner === a) screen?.dismiss() }
         })
+    }
+
+    // ---- 흔들어 신고: 가속도가 중력의 2.7배를 넘으면(세게 흔들면) 1초에 한 번 — 안내서에 있던 ShakeDetector 값 그대로
+    private val shakeListener = object : SensorEventListener {
+        private var last = 0L
+        override fun onSensorChanged(e: SensorEvent) {
+            val g = Math.sqrt((e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2]).toDouble()) / SensorManager.GRAVITY_EARTH
+            val now = System.currentTimeMillis()
+            if (g > 2.7 && now - last > 1000) {
+                last = now
+                val a = shakeHost
+                if (a != null && shake && screen == null && installKey.isNotEmpty()) main.post { openOnMain(a, null, "report") }
+            }
+        }
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+    }
+
+    private fun startShake() {
+        if (!shake || shakeOn || shakeHost == null || !this::appContext.isInitialized) return
+        val sensors = appContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return
+        val acc = sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
+        shakeOn = sensors.registerListener(shakeListener, acc, SensorManager.SENSOR_DELAY_UI)
+    }
+
+    private fun stopShake() {
+        if (!shakeOn) return
+        (appContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager)?.unregisterListener(shakeListener)
+        shakeOn = false
     }
 
     /** 화면 전체 웹뷰 창. 색·글·배치는 웹 화면이 정한다 — 여기는 다리·뒤로 가기·인셋(시스템 막대·키보드)뿐. */
@@ -721,7 +763,7 @@ private object IssuecatOld {
 
 /**
  * 옛 이름(Cuelen) — 앞 판 Cuelen.kt를 이 파일로 바꿔 넣으면 앱의 Cuelen.configure·Cuelen.open·Cuelen.SavedThread 같은 코드를 고치지 않아도 그대로 돕니다.
- * 하는 일은 모두 IssueChat에 넘깁니다(저장한 대화·로그인·푸시 토큰도 같은 곳). 두 파일을 같이 두지는 않아요(같은 패키지에 Cuelen이 둘이 돼요).
+ * 하는 일은 모두 Issuecat에 넘깁니다(저장한 대화·로그인·푸시 토큰도 같은 곳). 두 파일을 같이 두지는 않아요(같은 패키지에 Cuelen이 둘이 돼요).
  */
 object Cuelen {
     const val VERSION = Issuecat.VERSION

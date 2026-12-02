@@ -1,6 +1,6 @@
 # Issuecat for Android
 
-앱 안에서 고객이 문의·문제 신고를 보내고 운영자의 답을 받는 IssueChat 문의 창입니다. 창은 IssueChat이 웹으로 제공하므로, 앱은 한 줄로 열기만 합니다. minSdk 24, Kotlin, 다른 라이브러리는 필요 없습니다.
+앱 안에서 고객이 문의·문제 신고를 보내고 운영자의 답을 받는 Issuecat 문의 창입니다. 창은 Issuecat이 웹으로 제공하므로, 앱은 한 줄로 열기만 합니다. minSdk 24, Kotlin, 다른 라이브러리는 필요 없습니다.
 
 ## 설치
 
@@ -8,11 +8,11 @@ Maven Central에 있습니다. 앱 모듈의 `build.gradle.kts`에 한 줄을 �
 
 ```kotlin
 dependencies {
-    implementation("com.issuecat:issuecat-android:1.1.0")
+    implementation("com.issuecat:issuecat-android:1.2.0")
 }
 ```
 
-Maven Central을 못 쓸 때(사내망 등)는 IssueChat이 같은 판을 직접 내주는 주소를 `settings.gradle.kts`의 저장소에 더합니다.
+Maven Central을 못 쓸 때(사내망 등)는 Issuecat이 같은 판을 직접 내주는 주소를 `settings.gradle.kts`의 저장소에 더합니다.
 
 ```kotlin
 dependencyResolutionManagement {
@@ -36,7 +36,11 @@ Issuecat.configure(this, installKey = "INSTALL_KEY")
 Issuecat.open(this)
 ```
 
-설치키는 IssueChat 운영 화면의 설정에서 확인합니다. 인터넷 권한(`INTERNET`)은 이 라이브러리가 매니페스트에 넣어 줍니다. 자세한 설치 순서(로그인한 사람 잇기·답 푸시·시험 문의 확인)는 https://issuecat.com/install/mobile/android 에 있습니다.
+설치키는 Issuecat 운영 화면의 설정에서 확인합니다. 인터넷 권한(`INTERNET`)은 이 라이브러리가 매니페스트에 넣어 줍니다. 자세한 설치 순서(로그인한 사람 잇기·답 푸시·시험 문의 확인)는 https://issuecat.com/install/mobile/android 에 있습니다.
+
+## 흔들어 신고 (기본으로 켜짐)
+
+configure를 부르면 휴대폰을 흔들 때 앞에 있는 화면 위에 신고 창이 지금 화면 그림을 싣고 열립니다(`Issuecat.open(activity, kind = "report")`와 같음, 1초에 한 번). 가속도 센서로 받고(권한 없음), 화면이 앞에 있을 때만 센서를 켭니다. 에뮬레이터는 Extended controls › Virtual sensors에서 흔듭니다. 끄려면 `Issuecat.configure(this, installKey = "INSTALL_KEY", shake = false)`입니다.
 
 ## 들어 있는 것
 
