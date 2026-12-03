@@ -8,7 +8,7 @@ Maven Central에 있습니다. 앱 모듈의 `build.gradle.kts`에 한 줄을 �
 
 ```kotlin
 dependencies {
-    implementation("com.issuecat:issuecat-android:1.3.0")
+    implementation("com.issuecat:issuecat-android:1.3.1")
 }
 ```
 
