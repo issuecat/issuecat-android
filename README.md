@@ -8,7 +8,7 @@ Maven Central에 있습니다. 앱 모듈의 `build.gradle.kts`에 한 줄을 �
 
 ```kotlin
 dependencies {
-    implementation("com.issuecat:issuecat-android:1.2.0")
+    implementation("com.issuecat:issuecat-android:1.3.0")
 }
 ```
 
@@ -40,7 +40,16 @@ Issuecat.open(this)
 
 ## 흔들어 신고 (기본으로 켜짐)
 
-configure를 부르면 휴대폰을 흔들 때 앞에 있는 화면 위에 신고 창이 지금 화면 그림을 싣고 열립니다(`Issuecat.open(activity, kind = "report")`와 같음, 1초에 한 번). 가속도 센서로 받고(권한 없음), 화면이 앞에 있을 때만 센서를 켭니다. 에뮬레이터는 Extended controls › Virtual sensors에서 흔듭니다. 끄려면 `Issuecat.configure(this, installKey = "INSTALL_KEY", shake = false)`입니다.
+흔들면 바로 신고 창이 아니라 화면 아래에 작은 시트가 먼저 뜹니다(스레드 앱 방식): 「앱에 문제가 있나요?」·「문제 신고하기」 단추·「흔들어서 문제 신고」 스위치. 단추를 눌러야 신고 창이 흔든 순간의 화면 그림을 싣고 열립니다(1초에 한 번). 그 아래 「궁금한 점이나 요청은 문의하기로 ›」는 문의 갈래로 엽니다.
+
+스위치는 앱을 쓰는 사람이 이 기기에서만 끄는 것이고, 기기에 저장돼 앱을 다시 켜도 그대로입니다. 끌 때 시트에 「이제 흔들어도 이 창이 뜨지 않아요. 문제는 앱의 문의하기에서도 신고할 수 있어요.」 한 줄이 보입니다 — 앱 안의 다른 길을 적으려면 configure에 `shakeOffHint`를 줍니다. 앱 설정 화면에 같은 스위치를 두려면 `Issuecat.shakeToReport`(기본 true)를 읽고 씁니다.
+
+```kotlin
+Issuecat.configure(this, installKey = "INSTALL_KEY", shakeOffHint = "설정 › 고객센터에서 문제를 신고할 수 있어요")
+Issuecat.shakeToReport = false   // 앱 설정 화면의 스위치에서(configure 뒤)
+```
+
+가속도 센서로 받고(권한 없음), 화면이 앞에 있을 때만 센서를 켭니다. 한 번 튄 값이 아니라 0.25초 넘게 계속 흔들어야 뜹니다(Square Seismic·Sentry와 같은 기준 — 내려놓기·부딪힘·걷기는 안 뜸). 에뮬레이터는 Extended controls › Virtual sensors에서 흔듭니다. 앱 전체에서 끄려면 `Issuecat.configure(this, installKey = "INSTALL_KEY", shake = false)`입니다.
 
 ## 들어 있는 것
 

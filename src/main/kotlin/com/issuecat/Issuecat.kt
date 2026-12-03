@@ -3,8 +3,9 @@
 //   Issuecat.configure(this, installKey = "INSTALL_KEY")   // Application.onCreate 또는 첫 Activity에서 한 번
 //   Issuecat.open(activity)                                // 「문의하기」 단추에서
 //
-// 흔들어 신고(기본 켬): 휴대폰을 흔들면 앞에 있는 화면(Activity) 위에 신고 창(open(kind = "report"))이 지금 화면 그림을 싣고 열립니다 — Luciq(옛 Instabug)·Shake SDK처럼.
-//   가속도 센서로 받고(권한 없음), 화면이 앞에 있을 때만 센서를 켭니다. 끄려면 configure(…, shake = false).
+// 흔들어 신고(기본 켬): 휴대폰을 흔들면 앞에 있는 화면(Activity) 아래에 작은 시트가 먼저 뜹니다(스레드 Threads 앱 방식) — 제목·짧은 설명·「문제 신고하기」 단추·「흔들어서 문제 신고」 스위치.
+//   단추를 눌러야 신고 창(open(kind = "report"))이 흔든 순간의 화면 그림을 싣고 열립니다. 스위치를 끄면 이 기기에 저장해 앱을 다시 켜도 흔들어도 안 뜹니다(Issuecat.shakeToReport).
+//   가속도 센서로 받고(권한 없음), 화면이 앞에 있을 때만 센서를 켭니다. 앱 전체에서 끄려면 configure(…, shake = false).
 //
 // 화면(첫 화면·문의하기·문제 신고하기, 서비스 이름·색, 지난 문의, 답장)은 Issuecat이 웹에서 그대로 줍니다 — 운영 화면에서 바꾸면 앱을 다시 내지 않아도 바뀝니다.
 // 이 파일은 그 화면을 화면 전체 웹뷰로 띄우고, 앱 화면 그림·대화 열쇠·안 읽은 답 수·푸시 토큰·망이 끊겨 못 보낸 문의만 주고받습니다.
@@ -31,6 +32,13 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.content.res.ColorStateList
+import android.util.TypedValue
+import android.view.Gravity
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -57,6 +65,9 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.Switch
+import android.widget.TextView
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -70,7 +81,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 object Issuecat {
-    const val VERSION = "1.2.0"
+    const val VERSION = "1.3.0"
 
     private val main = Handler(Looper.getMainLooper())
     private lateinit var appContext: Context
@@ -91,6 +102,9 @@ object Issuecat {
     private var accentDark: String? = null
     private var locale: String? = null
     private var shake = true
+    private var shakeOffHint: String? = null
+    /** 흔들면 뜨는 아래 시트(하나만) */
+    private var sheet: Dialog? = null
     /** 앞에 있는 화면 — 흔들림 센서는 이 화면이 앞에 있을 때만 켠다 */
     private var shakeHost: Activity? = null
     private var shakeOn = false
@@ -103,10 +117,13 @@ object Issuecat {
      *  이용 기록(IssuecatUsage.kt)도 넣었다면 그쪽 행동·녹화도 같이 시험 기록으로 갑니다(check의 test).
      *  accent: 문의 창 강조색(앱 색, 예 "#0b6ef6"). accentDark: 어두운 화면에서만 쓸 색. 안 주면 운영 화면 서비스 설정의 색입니다.
      *  locale: 창의 말("ko"·"en"). 안 주면 앱이 지금 쓰는 말(여는 Activity의 로캘 — 앱별 언어 설정도 따릅니다).
-     *  shake: 흔들어 신고(기본 true) — 휴대폰을 흔들면 신고 창이 열립니다(1초에 한 번). false면 흔들어도 안 엽니다(open은 그대로). */
+     *  shake: 흔들어 신고(기본 true) — 휴대폰을 흔들면 아래 시트가 뜨고, 그 안의 「문제 신고하기」로 신고 창이 열립니다. false면 흔들어도 아무것도 안 뜹니다(open은 그대로).
+     *    시트의 「흔들어서 문제 신고」 스위치는 앱을 쓰는 사람이 이 기기에서만 끄는 것입니다(Issuecat.shakeToReport) — 앱 설정 화면에 같은 스위치를 둘 수 있습니다.
+     *  shakeOffHint: 그 스위치를 끌 때 시트에 보일 한 줄 — 앱에서 신고하는 다른 길을 적습니다(예: "설정 › 고객센터 › 문제 신고에서 알릴 수 있어요").
+     *    안 주면 「이제 흔들어도 이 창이 뜨지 않아요. 문제는 앱의 문의하기에서도 신고할 수 있어요.」(영어 화면은 영어로) */
     @JvmStatic
     @JvmOverloads
-    fun configure(context: Context, installKey: String, baseURL: String = "https://issuecat.com", app: String? = null, capture: Boolean = true, test: Boolean = false, accent: String? = null, accentDark: String? = null, locale: String? = null, shake: Boolean = true) {
+    fun configure(context: Context, installKey: String, baseURL: String = "https://issuecat.com", app: String? = null, capture: Boolean = true, test: Boolean = false, accent: String? = null, accentDark: String? = null, locale: String? = null, shake: Boolean = true, shakeOffHint: String? = null) {
         val first = !this::appContext.isInitialized
         appContext = context.applicationContext
         this.installKey = installKey
@@ -118,6 +135,7 @@ object Issuecat {
         this.accentDark = accentDark
         this.locale = locale
         this.shake = shake
+        this.shakeOffHint = shakeOffHint
         if (shake) shakeHost?.let { startShake() } else stopShake()
         // 이용 기록(IssuecatUsage.kt)에 시험 표시를 알린다 — 이 실행의 pid와 함께(지난 실행 값은 그쪽이 안 집는다)
         appContext.getSharedPreferences(IssuecatOld.USER_PREFS, Context.MODE_PRIVATE).edit()
@@ -142,11 +160,12 @@ object Issuecat {
      *  로그인 전에 보낸 문의는 identify한 사람의 것으로 이어집니다(지난 문의·새 답 수·운영 화면 신고자).
      *  hash(선택): 내 서버가 서비스 비밀 키로 만든 확인 값(HMAC-SHA256(id)의 16진수). 주면 그 사람이 다른 기기(웹·다른 폰·데스크톱)에서 보낸 문의도
      *  이 기기의 지난 문의·새 답 수에 이어집니다. 비밀 키는 앱에 넣지 않습니다 — 로그인할 때 내 서버에서 받은 값을 그대로 넘깁니다. */
+    /*  avatar(선택): 회원 사진 주소(https). 운영 화면 얼굴 자리에 그 사진이 보입니다 — 없으면 이름 머리글자. company(선택): 회사 이름 — 고객 정보 칸에 「회사」로. */
     @JvmStatic
     @JvmOverloads
-    fun identify(id: String, name: String? = null, email: String? = null, hash: String? = null) {
+    fun identify(id: String, name: String? = null, email: String? = null, hash: String? = null, avatar: String? = null, company: String? = null) {
         val changed = user?.optString("id") != id
-        user = JSONObject().put("id", id).apply { name?.let { put("name", it) }; email?.let { put("email", it) }; hash?.let { put("hash", it) } }
+        user = JSONObject().put("id", id).apply { name?.let { put("name", it) }; email?.let { put("email", it) }; hash?.let { put("hash", it) }; avatar?.let { put("avatar", it) }; company?.let { put("company", it) } }
         announceUser()
         if (!this::appContext.isInitialized) return   // configure에서 옮기고 알린다
         carryAnon()
@@ -188,6 +207,17 @@ object Issuecat {
     fun open(activity: Activity, thread: String? = null, kind: String? = null, view: String? = null) {
         main.post { openOnMain(activity, thread, kind, view) }
     }
+
+    /** 흔들어 신고를 이 기기에서 켜 둘지(기본 true) — 앱을 쓰는 사람이 흔들면 뜨는 시트의 스위치로 바꾸는 값이고, 기기에 저장돼 앱을 다시 켜도 그대로입니다.
+     *  앱 설정 화면에 「흔들어서 문제 신고」 스위치를 두려면 configure 뒤에 이 값을 읽고 씁니다. configure(shake = false)면 이 값과 상관없이 흔들어도 안 뜹니다. */
+    @JvmStatic
+    var shakeToReport: Boolean
+        get() = !this::appContext.isInitialized || !prefs().getBoolean(SHAKE_OFF, false)
+        set(on) {
+            if (!this::appContext.isInitialized) return
+            prefs().edit().putBoolean(SHAKE_OFF, !on).apply()
+            if (on) startShake() else stopShake()
+        }
 
     /** 안 읽은 답 수. 창이 열려 있으면 바뀔 때마다, 닫혀 있으면 앱이 앞에 있는 동안 서버에 물어 부릅니다(15초에서 2분까지 점점 느리게, 앞으로 올 때 바로 — 지금 값도 한 번). 메인 스레드에서 부릅니다. */
     @JvmStatic
@@ -261,6 +291,8 @@ object Issuecat {
 
     /** 문의 화면과 주고받는 다리 이름과 메시지 표시 칸 */
     private const val BRIDGE = "IssuecatBridge"
+    /** 앱 쓰는 사람이 시트 스위치로 흔들어 신고를 껐는지(저장 자리 PREFS) */
+    private const val SHAKE_OFF = "shake.off"
     private const val MARK = "issuecat"
     /** 앱 → 화면: 화면의 window.issuecatReceive로. 없으면(앞 판 화면) 옛 이름 window.Cuelen.receive로 — 있는 것 하나에만 보낸다 */
     private fun receiveJS(json: String) = "(window.issuecatReceive||(window.${IssuecatOld.SCREEN_OBJECT}&&window.${IssuecatOld.SCREEN_OBJECT}.receive)||function(){})($json)"
@@ -389,7 +421,8 @@ object Issuecat {
         return o
     }
 
-    private fun openOnMain(activity: Activity, thread: String?, kind: String?, view: String? = null) {
+    /** preShot: 흔든 순간 찍어 둔 앱 화면(시트가 덮기 전) — 없으면 지금 화면을 찍는다 */
+    private fun openOnMain(activity: Activity, thread: String?, kind: String?, view: String? = null, preShot: String? = null) {
         check(installKey.isNotEmpty()) { "Issuecat.configure(context, installKey)를 먼저 부르세요" }
         screen?.let { s ->
             // 이미 열려 있으면(빠르게 두 번 눌러도 창은 하나) 그 자리로 옮긴다
@@ -398,7 +431,7 @@ object Issuecat {
             else if (view != null) s.send(JSONObject().put("type", "config").put("view", view))
             return
         }
-        val shot = if (capture) snapshot(activity) else null // 문의 창이 덮기 전의 앱 화면
+        val shot = if (capture) preShot ?: snapshot(activity) else null // 문의 창이 덮기 전의 앱 화면
         val c = cfg(thread, kind).apply {
             view?.let { put("view", it) }
             // 창의 말: 앱이 정한 값, 없으면 이 Activity의 로캘(휴대폰 언어가 아니라 앱이 지금 돌고 있는 말)
@@ -569,30 +602,162 @@ object Issuecat {
             override fun onActivityPaused(a: Activity) { if (shakeHost === a) { stopShake(); shakeHost = null } }
             override fun onActivityCreated(a: Activity, b: Bundle?) {}
             override fun onActivitySaveInstanceState(a: Activity, b: Bundle) {}
-            override fun onActivityDestroyed(a: Activity) { if (screen?.owner === a) screen?.dismiss() }
+            override fun onActivityDestroyed(a: Activity) { if (screen?.owner === a) screen?.dismiss(); if (sheet?.ownerActivity === a || sheet?.context === a) { sheet?.dismiss(); sheet = null } }
         })
     }
 
-    // ---- 흔들어 신고: 가속도가 중력의 2.7배를 넘으면(세게 흔들면) 1초에 한 번 — 안내서에 있던 ShakeDetector 값 그대로
+    // ---- 흔들어 신고 감지: Square Seismic ShakeDetector(Apache-2.0, square/seismic 1.0.3 library/src/main/java/com/squareup/seismic/ShakeDetector.java:21-226)를 줄여 옮김.
+    // sentry-java 8.67.0 SentryShakeDetector(MIT, 「Adapted from Square's Seismic」)도 같은 값이다. 앞 판은 한 번 튄 값(중력의 2.7배)으로 떠서 내려놓거나 부딪쳐도 떴다 —
+    // 이제 0.25~0.5초 동안 표본의 3/4 이상이 13 m/s²(중력 포함, Seismic MEDIUM)를 넘어야 흔들기다(걷기·부딪힘·내려놓기는 안 됨).
+    // 고친 곳: 표본 풀 대신 ArrayDeque, 감지 뒤 1초 쉼(앞 판과 같은 1초에 한 번), 화면이 앞에 있을 때만 센서.
+    private const val SHAKE_THRESHOLD = 13f
+    private const val SHAKE_WINDOW_NS = 500_000_000L
+    private const val SHAKE_MIN_SAMPLES = 4
     private val shakeListener = object : SensorEventListener {
+        private val samples = ArrayDeque<Pair<Long, Boolean>>()
+        private var accelerating = 0
         private var last = 0L
         override fun onSensorChanged(e: SensorEvent) {
-            val g = Math.sqrt((e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2]).toDouble()) / SensorManager.GRAVITY_EARTH
+            val x = e.values[0]; val y = e.values[1]; val z = e.values[2]
+            val acc = x * x + y * y + z * z > SHAKE_THRESHOLD * SHAKE_THRESHOLD
+            val t = e.timestamp
+            samples.addLast(t to acc)
+            if (acc) accelerating++
+            // 0.5초보다 오래된 표본은 버리되 4개는 남긴다
+            while (samples.size > SHAKE_MIN_SAMPLES && t - samples.first().first > SHAKE_WINDOW_NS) { if (samples.removeFirst().second) accelerating-- }
+            val n = samples.size
+            if (t - samples.first().first < SHAKE_WINDOW_NS / 2 || accelerating < (n shr 1) + (n shr 2)) return
+            samples.clear()
+            accelerating = 0
             val now = System.currentTimeMillis()
-            if (g > 2.7 && now - last > 1000) {
-                last = now
-                val a = shakeHost
-                if (a != null && shake && screen == null && installKey.isNotEmpty()) main.post { openOnMain(a, null, "report") }
-            }
+            if (now - last < 1000) return
+            last = now
+            val a = shakeHost
+            if (a != null) main.post { shook(a) }
         }
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
     }
 
+    /** 흔들림이 잡혔을 때: 앱이 켜 두었고(shake) 쓰는 사람이 끄지 않았고(shakeToReport) 창·시트가 없으면 아래 시트를 띄운다 */
+    private fun shook(a: Activity) {
+        if (!shake || !shakeToReport || screen != null || sheet?.isShowing == true || installKey.isEmpty() || a.isFinishing || shakeHost !== a) return
+        showShakeSheet(a)
+    }
+
+    /** 흔들면 뜨는 아래 시트: 제목·짧은 설명·「문제 신고하기」(눌러야 신고 창)·「흔들어서 문제 신고」 스위치(끄면 이 기기에 저장)·끌 때 다른 길 한 줄.
+     *  꼴은 스레드(Threads) 앱의 흔들기 시트. androidx 없이 Dialog 하나 — 아래에 붙고, 밖을 누르거나 뒤로 가기로 닫힌다. */
+    private fun showShakeSheet(a: Activity) {
+        val shot = if (capture) snapshot(a) else null // 신고에 실을 그림은 흔든 순간의 앱 화면 — 시트가 덮기 전에 찍어 둔다
+        val ko = (locale ?: a.resources.configuration.locales.get(0).toLanguageTag()).lowercase().startsWith("ko")
+        val dark = (a.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val dm = a.resources.displayMetrics
+        fun dp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, dm)
+        fun px(v: Int) = dp(v.toFloat()).toInt()
+        val fg = if (dark) Color.rgb(0xf2, 0xf3, 0xf5) else Color.rgb(0x11, 0x13, 0x18)
+        val sub = if (dark) Color.rgb(0xa1, 0xa7, 0xb0) else Color.rgb(0x5f, 0x66, 0x70)
+        val bg = if (dark) Color.rgb(0x1f, 0x21, 0x26) else Color.WHITE
+        val line = if (dark) Color.rgb(0x33, 0x36, 0x3d) else Color.rgb(0xe6, 0xe8, 0xec)
+        // 단추 색: 앱이 준 강조색, 없으면 앱 테마의 colorAccent
+        val accentColor = runCatching { Color.parseColor(((if (dark) accentDark ?: accent else accent ?: accentDark) ?: "").trim()) }.getOrNull()
+            ?: TypedValue().let { tv -> if (a.theme.resolveAttribute(android.R.attr.colorAccent, tv, true) && tv.type >= TypedValue.TYPE_FIRST_COLOR_INT && tv.type <= TypedValue.TYPE_LAST_COLOR_INT) tv.data else Color.rgb(0x0b, 0x6e, 0xf6) }
+
+        val dialog = Dialog(a)
+        fun text(t: String, sp: Float, color: Int, bold: Boolean = false, center: Boolean = false) = TextView(a).apply {
+            text = t
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
+            setTextColor(color)
+            if (bold) typeface = Typeface.DEFAULT_BOLD
+            if (center) gravity = Gravity.CENTER_HORIZONTAL
+            setLineSpacing(0f, 1.2f)
+        }
+        fun LinearLayout.add(v: View, top: Int, w: Int = ViewGroup.LayoutParams.MATCH_PARENT, h: Int = ViewGroup.LayoutParams.WRAP_CONTENT, g: Int = Gravity.NO_GRAVITY) =
+            addView(v, LinearLayout.LayoutParams(w, h).apply { topMargin = px(top); gravity = g })
+
+        val root = LinearLayout(a).apply {
+            orientation = LinearLayout.VERTICAL
+            val r = dp(20f)
+            background = GradientDrawable().apply { setColor(bg); cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f) }
+        }
+        val pad = px(24)
+        root.setPadding(pad, px(10), pad, pad)
+        root.add(View(a).apply { background = GradientDrawable().apply { setColor(line); cornerRadius = dp(3f) } }, 0, px(36), px(5), Gravity.CENTER_HORIZONTAL)
+        root.add(text(if (ko) "앱에 문제가 있나요?" else "Something not working?", 20f, fg, bold = true, center = true), 22)
+        root.add(text(if (ko) "지금 화면과 함께 알려 주시면 확인해서 고칠게요." else "Tell us with a picture of this screen and we'll look into it.", 14f, sub, center = true), 6)
+        val report = text(if (ko) "문제 신고하기" else "Report a problem", 16f, Color.WHITE, bold = true, center = true).apply {
+            gravity = Gravity.CENTER
+            val shape = GradientDrawable().apply { setColor(accentColor); cornerRadius = dp(14f) }
+            background = RippleDrawable(ColorStateList.valueOf(0x33ffffff), shape, null)
+            isClickable = true
+            isFocusable = true
+            contentDescription = text
+            setOnClickListener {
+                dialog.dismiss()
+                openOnMain(a, null, "report", preShot = shot)
+            }
+        }
+        root.add(report, 20, h = px(52))
+        // 스레드 시트의 「악용·스팸 신고는 여기 아님」 줄 자리: 이 창은 문제 신고, 궁금한 점·요청은 문의하기(Issuecat은 두 갈래를 나눈다)
+        val ask = text(if (ko) "궁금한 점이나 요청은 문의하기로 ›" else "Questions or requests? Contact us ›", 13f, sub, center = true).apply {
+            gravity = Gravity.CENTER
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                dialog.dismiss()
+                openOnMain(a, null, "inquiry", preShot = shot)
+            }
+        }
+        root.add(ask, 4, h = px(40))
+        root.add(View(a).apply { setBackgroundColor(line) }, 12, h = max(1, px(1) / 2))
+        val hint = text(shakeOffHint ?: if (ko) "이제 흔들어도 이 창이 뜨지 않아요. 문제는 앱의 문의하기에서도 신고할 수 있어요." else "Shaking won't open this anymore. You can still report a problem from the app's contact menu.", 13f, sub)
+        val label = if (ko) "흔들어서 문제 신고" else "Shake phone to report a problem"
+        val toggle = Switch(a).apply {
+            isChecked = shakeToReport
+            contentDescription = label
+            thumbTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(accentColor, if (dark) Color.rgb(0xc8, 0xcc, 0xd2) else Color.WHITE))
+            trackTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(accentColor, sub))
+            setOnCheckedChangeListener { _, on ->
+                shakeToReport = on
+                hint.visibility = if (on) View.GONE else View.VISIBLE
+            }
+        }
+        val row = LinearLayout(a).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(text(label, 16f, fg), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(toggle)
+            setOnClickListener { toggle.toggle() }
+        }
+        root.add(row, 14, h = px(48))
+        hint.visibility = if (toggle.isChecked) View.GONE else View.VISIBLE
+        root.add(hint, 2)
+        // 아래 시스템 막대(제스처·단추)만큼 안쪽으로 — 막대가 창을 덮는 판(안드로이드 15 화면 끝까지)에서도 단추가 가리지 않게
+        root.setOnApplyWindowInsetsListener { v, insets ->
+            val bottom = if (Build.VERSION.SDK_INT >= 30) insets.getInsets(WindowInsets.Type.navigationBars()).bottom else @Suppress("DEPRECATION") insets.systemWindowInsetBottom
+            v.setPadding(pad, px(10), pad, pad + bottom)
+            insets
+        }
+
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        dialog.setContentView(root)
+        dialog.setCanceledOnTouchOutside(true)
+        dialog.setOnDismissListener { if (sheet === dialog) sheet = null }
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            setGravity(Gravity.BOTTOM)
+            setWindowAnimations(android.R.style.Animation_InputMethod)   // 아래에서 올라오기
+            addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setDimAmount(0.35f)
+        }
+        sheet = dialog
+        dialog.show()
+    }
+
     private fun startShake() {
-        if (!shake || shakeOn || shakeHost == null || !this::appContext.isInitialized) return
+        if (!shake || shakeOn || shakeHost == null || !this::appContext.isInitialized || !shakeToReport) return   // 쓰는 사람이 껐으면 센서도 안 켠다
         val sensors = appContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return
         val acc = sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
-        shakeOn = sensors.registerListener(shakeListener, acc, SensorManager.SENSOR_DELAY_UI)
+        shakeOn = sensors.registerListener(shakeListener, acc, SensorManager.SENSOR_DELAY_GAME)   // 초당 약 50번 — 0.25초 창에 표본이 넉넉하게(Seismic 원본은 FASTEST)
     }
 
     private fun stopShake() {
@@ -771,7 +936,7 @@ object Cuelen {
     fun configure(context: Context, installKey: String, baseURL: String = "https://issuecat.com", app: String? = null, capture: Boolean = true, test: Boolean = false, accent: String? = null, accentDark: String? = null, locale: String? = null) =
         Issuecat.configure(context, installKey, baseURL, app, capture, test, accent, accentDark, locale)
     @JvmOverloads
-    fun identify(id: String, name: String? = null, email: String? = null, hash: String? = null) = Issuecat.identify(id, name, email, hash)
+    fun identify(id: String, name: String? = null, email: String? = null, hash: String? = null, avatar: String? = null, company: String? = null) = Issuecat.identify(id, name, email, hash, avatar, company)
     @JvmStatic
     fun setContext(context: Map<String, String>) = Issuecat.setContext(context)
     @JvmOverloads
