@@ -81,7 +81,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 object Issuecat {
-    const val VERSION = "1.3.1"
+    const val VERSION = "1.4.0"
 
     private val main = Handler(Looper.getMainLooper())
     private lateinit var appContext: Context
@@ -189,7 +189,30 @@ object Issuecat {
         sp.apply()
     }
 
-    /** 신고에 같이 실을 앱 정보(선택) — 앱 판·OS·기기는 SDK가 넣습니다. */
+    /**
+     * 지금 보이는 앱 화면 이름(선택, 예 "/settings"·"결제") — 신고에 「앱 화면」으로 붙습니다(Sentry setCurrentScreen과 같은 자리).
+     * 안 불러도 됩니다: 신고 창을 여는 화면(Activity) 이름을 SDK가 저절로 붙입니다. 화면 하나에 여러 쪽을 그리는 앱(Compose 등)은 쪽이 바뀔 때 부릅니다.
+     * 이용 기록(IssuecatUsage.kt)의 screen(…)을 부르는 앱은 그 이름이 저절로 여기로 옵니다. null이면 다시 저절로 잡습니다.
+     */
+    @JvmStatic
+    fun setScreen(name: String?) {
+        if (!::appContext.isInitialized) return
+        val sp = appContext.getSharedPreferences(IssuecatOld.USER_PREFS, Context.MODE_PRIVATE).edit()
+        val n = name?.trim()?.take(200)
+        if (n.isNullOrEmpty()) sp.remove("screen") else sp.putString("screen", JSONObject().put("name", n).put("pid", Process.myPid()).toString())
+        sp.apply()
+    }
+
+    /** 앱이 알린 화면 이름(setScreen·이용 기록의 screen — 나누는 자리의 "screen", 이 실행 것만), 없으면 그 화면(Activity)의 이름 */
+    private fun screenName(activity: Activity?): String? {
+        val given = runCatching {
+            appContext.getSharedPreferences(IssuecatOld.USER_PREFS, Context.MODE_PRIVATE).getString("screen", null)?.let { JSONObject(it) }
+        }.getOrNull()
+        if (given != null && given.optInt("pid") == Process.myPid() && given.optString("name").isNotEmpty()) return given.getString("name")
+        return activity?.javaClass?.simpleName?.takeIf { it.isNotEmpty() }
+    }
+
+    /** 신고에 같이 실을 앱 정보(선택) — 앱 판·OS·기기·언어·앱 화면은 SDK가 넣습니다. */
     @JvmStatic
     fun setContext(context: Map<String, String>) {
         extraContext = context
@@ -394,11 +417,16 @@ object Issuecat {
         prefs().edit().putString(threadsKey(who), arr.toString()).apply()
     }
 
-    private fun contextJSON(): JSONObject {
+    /** activity: 신고 창을 여는(연) 화면 — 「앱 화면」을 저절로 잡을 때 쓴다 */
+    private fun contextJSON(activity: Activity? = screen?.owner ?: shakeHost): JSONObject {
         val c = JSONObject()
         runCatching { appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName }.getOrNull()?.let { c.put("appVersion", it) }
         c.put("os", "Android ${Build.VERSION.RELEASE}")
         c.put("device", "${Build.MANUFACTURER} ${Build.MODEL}")
+        // 앱의 말(Sentry device.locale과 같은 자리) — 앱별 언어 설정을 따르는 그 화면의 로캘. 상담창(WebView)의 말이 아니라 이 값을 운영 화면이 먼저 보인다
+        (activity?.resources?.configuration?.locales?.get(0) ?: java.util.Locale.getDefault()).toLanguageTag().let { c.put("locale", it) }
+        // 신고 직전 앱 화면: 앱이 알린 이름, 없으면 그 Activity 이름(Sentry app.view_names·Instabug Current View와 같은 순서)
+        screenName(activity)?.let { c.put("screen", it) }
         extraContext.forEach { (k, v) -> c.put(k, v) }
         return c
     }
@@ -433,6 +461,7 @@ object Issuecat {
         }
         val shot = if (capture) preShot ?: snapshot(activity) else null // 문의 창이 덮기 전의 앱 화면
         val c = cfg(thread, kind).apply {
+            put("context", contextJSON(activity))   // 신고 창을 여는 그 화면의 앱 화면·말
             view?.let { put("view", it) }
             // 창의 말: 앱이 정한 값, 없으면 이 Activity의 로캘(휴대폰 언어가 아니라 앱이 지금 돌고 있는 말)
             put("locale", locale ?: activity.resources.configuration.locales.get(0).toLanguageTag())

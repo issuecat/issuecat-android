@@ -91,8 +91,35 @@ object IssuecatUsage {
     /** 쌓인 줄을 기기에 적습니다(synchronized 안에서만 부릅니다) */
     private fun savePending() { prefs?.edit()?.putString("pending", JSONArray(pending).toString())?.apply() }
 
-    fun screen(path: String, title: String? = null) =
+    /** 화면이 바뀔 때. 상담창(Issuecat.kt)도 넣었다면 이 이름이 신고의 「앱 화면」으로도 붙습니다(나누는 자리의 "screen" — Issuecat.setScreen과 같은 값). */
+    fun screen(path: String, title: String? = null) {
         track("\$pageview", path, title?.let { mapOf("title" to it) })
+        linkedUser?.edit()?.putString("screen", JSONObject().put("name", path.take(200)).put("pid", Process.myPid()).toString())?.apply()
+    }
+
+    /**
+     * 오래 걸리는 작업(영상 만들기·파일 내보내기 등)의 시작·단계·실패·끝남을 남깁니다(\$op). 같은 단계 실패와, 정한 시간(기본 30분, timeoutMs) 동안
+     * 신호가 없는 「끝나지 않은 작업」이 숨은 문제에 들어갑니다(서버 요청이 모두 200이어도). 단계를 알리는 동안은 오래 걸려도 정상입니다.
+     * 같은 이름의 작업을 나란히 돌리면 key로 가릅니다(같은 기기·이름·key는 방문을 넘어 한 작업으로 이어 봅니다).
+     */
+    fun startOperation(name: String, key: String? = null, timeoutMs: Long? = null, path: String = "") =
+        operation("start", name, key = key, timeoutMs = timeoutMs, path = path)
+    fun operationStep(name: String, step: String, key: String? = null, path: String = "") =
+        operation("step", name, key = key, step = step, path = path)
+    /** step을 안 주면 마지막으로 알린 단계에서 실패한 것으로 셉니다. reason은 "error"·"abandoned"·"other" */
+    fun failOperation(name: String, step: String? = null, message: String? = null, reason: String? = null, key: String? = null, path: String = "") =
+        operation("fail", name, key = key, step = step, message = message, reason = reason, path = path)
+    fun succeedOperation(name: String, key: String? = null, path: String = "") =
+        operation("ok", name, key = key, path = path)
+    private fun operation(phase: String, name: String, key: String? = null, step: String? = null, message: String? = null, reason: String? = null, timeoutMs: Long? = null, path: String) {
+        val p = mutableMapOf<String, Any?>("op" to name.take(80), "phase" to phase)
+        if (!key.isNullOrEmpty()) p["key"] = key.take(128)
+        if (!step.isNullOrEmpty()) p["step"] = step.take(80)
+        if (!message.isNullOrEmpty()) p["message"] = message.take(300)
+        if (!reason.isNullOrEmpty()) p["reason"] = reason
+        if (timeoutMs != null && timeoutMs > 0) p["timeout_ms"] = timeoutMs
+        track("\$op", path, p)
+    }
 
     /** 로그인한 사람을 알립니다. 이 뒤에 쌓는 줄의 u에 실립니다. 같은 사람을 다시 알리면 건너뜁니다(상담창 SDK와 둘 다 불러도 \$identify는 한 번). */
     @Synchronized
@@ -170,6 +197,6 @@ typealias Munjaekok = IssuecatUsage
 private object IssuecatUsageOld {
     /** 이 파일의 자리: 기기 번호("device")·못 보낸 줄("pending") */
     const val PREFS = "munjaekok"
-    /** 상담창 SDK(Issuecat.kt·앞 판 Cuelen.kt)와 나누는 자리 — 지금 로그인 상태("user")·시험 표시("test") */
+    /** 상담창 SDK(Issuecat.kt·앞 판 Cuelen.kt)와 나누는 자리 — 지금 로그인 상태("user")·시험 표시("test")·지금 화면 이름("screen") */
     const val USER_PREFS = "cuelen.user"
 }
