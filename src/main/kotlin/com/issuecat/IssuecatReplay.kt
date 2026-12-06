@@ -46,7 +46,7 @@ import java.util.WeakHashMap
  */
 object IssuecatReplay {
     /** 이 파일의 판 — 설정을 받을 때 서버에 알립니다(패키지는 패키지 판으로 찍습니다) */
-    const val SDK_VERSION = "1.5.0"
+    const val SDK_VERSION = "1.5.1"
     /** 찍는 간격(ms). 화면이 안 바뀌면 그 장은 안 보냅니다. */
     var intervalMs = 1000L
     /** JPEG 화질(0~100). 낮을수록 작습니다. */
@@ -298,23 +298,71 @@ object IssuecatReplay {
     /** 엄격에서 통째로 칠하는 Compose 화면(Compose 글자는 뷰가 아니라 따로 못 찾습니다) */
     private val COMPOSE = setOf("androidx.compose.ui.platform.AndroidComposeView")
 
-    /** 칠할 자리(창 안 화소) */
+    /**
+     * 칠할 자리(창 안 화소) — 뒤에서 앞 순서(그려지는 순서: 같은 부모 안에서 z, 같으면 놓인 순서)로 돌며 칠할 칸과 덮는 뷰를 모으고,
+     * 앞에 놓인 불투명한 뷰(View.isOpaque — 불투명한 바탕에 투명도 없음)가 덮은 칸은 지웁니다. 위에 올린 전체 화면 조각·시트가 덮은 아래 화면의
+     * 가림 칸이 그 위에 찍히지 않게 합니다(Sentry iOS 리플레이 SentryUIRedactBuilder의 clipOut을 옮김). 위 뷰가 잘라 내는 곳(clipChildren) 밖은 칠하지 않습니다.
+     * 덮개는 멈춰 있는 뷰만 칩니다: 자기나 위 뷰가 늘이기·돌리기(matrix)·옛 방식 애니메이션(Animation)·잘라 내기 모양(clipBounds·clipToOutline)이 걸려 있으면
+     * 덮개로 치지 않습니다 — 전환하는 동안 덮개 자리가 실제보다 크게 잡혀 아래 칸이 덜 가려지지 않게(그 짧은 동안은 앞 판처럼 더 칠합니다).
+     */
     private fun maskRects(root: View, c: Remote): List<IntArray> {
-        val out = mutableListOf<IntArray>()
-        val stack = ArrayDeque<Triple<View, Boolean, Boolean>>().apply { add(Triple(root, false, false)) }   // 둘째: 앱 코드 show(그 안 모두) · 셋째: 거기에 운영 화면 「보일 곳」(글자만 — 원격 설정은 가림을 더하기만)
+        val regions = ArrayList<Pair<Boolean, IntArray>>()   // 첫째: 덮개인가 · 둘째: 자리
         val at = IntArray(2)
         val webMask = maskWebViews
-        val rect = { v: View -> v.getLocationInWindow(at); out.add(intArrayOf(at[0], at[1], at[0] + v.width, at[1] + v.height)) }
-        while (stack.isNotEmpty()) {
-            val (v, open, textOpen) = stack.removeLast()
-            if (v.visibility != View.VISIBLE || v.alpha < 0.01f) continue
-            if (isSecret(v, c)) { rect(v); continue }
+        val full = intArrayOf(0, 0, root.width, root.height)
+        // open: 앱 코드 show(그 안 모두) · textOpen: 거기에 운영 화면 「보일 곳」(글자만 — 원격 설정은 가림을 더하기만)
+        // solid: 위 뷰가 모두 투명도 없음 · steady: 위 뷰가 모두 멈춰 있고 변환·잘라 내기 모양이 없음
+        fun walk(v: View, clip: IntArray, solid: Boolean, steady: Boolean, open: Boolean, textOpen: Boolean) {
+            if (v.visibility != View.VISIBLE || v.alpha < 0.01f) return
+            v.getLocationInWindow(at)
+            val frame = intArrayOf(at[0], at[1], at[0] + v.width, at[1] + v.height)
+            fun mask(r: IntArray) { mkIntersect(r, clip)?.let { regions.add(false to it) } }
+            if (isSecret(v, c)) { mask(frame); return }
             val opened = open || v in shown
             val textOpened = opened || textOpen || labelOf(v, c.show)
-            if (webMask && !opened && kindOf(v, WEB)) { rect(v); continue }
-            if (c.strict && !textOpened && (v is TextView || kindOf(v, COMPOSE))) { rect(v); continue }
-            if (v is ViewGroup) for (i in 0 until v.childCount) stack.add(Triple(v.getChildAt(i), opened, textOpened))
+            if (webMask && !opened && kindOf(v, WEB)) { mask(frame); return }
+            if (c.strict && !textOpened && (v is TextView || kindOf(v, COMPOSE))) { mask(frame); return }
+            val fade = if (Build.VERSION.SDK_INT >= 29) v.transitionAlpha else 1f   // Fade 전환 중인 투명도
+            val solidHere = solid && v.alpha >= 1f && fade >= 1f
+            val anim = v.animation
+            val steadyHere = steady && v.matrix.isIdentity && (anim == null || anim.hasEnded()) && v.clipBounds == null && !v.clipToOutline
+            if (solidHere && steadyHere && v.isOpaque) {
+                val cov = mkIntersect(frame, clip)
+                if (cov != null && cov[0] <= full[0] && cov[1] <= full[1] && cov[2] >= full[2] && cov[3] >= full[3]) regions.clear()   // 창 전체를 덮으면 앞서 모은 칸은 모두 가려졌습니다
+                else if (cov != null) regions.add(true to cov)
+            }
+            if (v !is ViewGroup) return
+            val inner = (if (v.clipChildren) mkIntersect(clip, frame) else clip) ?: return
+            val kids = (0 until v.childCount).map { v.getChildAt(it) }.withIndex().sortedWith(compareBy({ it.value.z }, { it.index }))
+            for (k in kids) walk(k.value, inner, solidHere, steadyHere, opened, textOpened)
         }
+        walk(root, full, true, true, false, false)
+        // 앞에서부터 보며, 앞에 놓인 덮개가 가린 칸은 지우고 걸친 칸은 보이는 조각만 남깁니다
+        val covers = ArrayList<IntArray>()
+        val out = mutableListOf<IntArray>()
+        for ((isCover, r) in regions.asReversed()) {
+            if (isCover) { covers.add(r); continue }
+            var pieces = listOf(r)
+            for (cv in covers) { if (pieces.isEmpty()) break; pieces = pieces.flatMap { mkSubtract(it, cv) } }
+            out.addAll(pieces)
+        }
+        return out
+    }
+
+    /** 두 사각형(왼·위·오른·아래)의 겹친 곳, 없으면 null */
+    private fun mkIntersect(a: IntArray, b: IntArray): IntArray? {
+        val l = maxOf(a[0], b[0]); val t = maxOf(a[1], b[1]); val r = minOf(a[2], b[2]); val btm = minOf(a[3], b[3])
+        return if (l < r && t < btm) intArrayOf(l, t, r, btm) else null
+    }
+
+    /** 사각형 r에서 c와 겹친 곳을 뺀 조각(위·아래·왼·오른, 많아야 넷) */
+    private fun mkSubtract(r: IntArray, c: IntArray): List<IntArray> {
+        val i = mkIntersect(r, c) ?: return listOf(r)
+        val out = ArrayList<IntArray>(4)
+        if (i[1] > r[1]) out.add(intArrayOf(r[0], r[1], r[2], i[1]))
+        if (i[3] < r[3]) out.add(intArrayOf(r[0], i[3], r[2], r[3]))
+        if (i[0] > r[0]) out.add(intArrayOf(r[0], i[1], i[0], i[3]))
+        if (i[2] < r[2]) out.add(intArrayOf(i[2], i[1], r[2], i[3]))
         return out
     }
 
@@ -343,7 +391,9 @@ object IssuecatReplay {
         val done = { ok: Boolean ->
             if (ok) {
                 val canvas = Canvas(bitmap)
-                for (r in masks) canvas.drawRect(r[0] / density, r[1] / density, r[2] / density, r[3] / density, black)
+                // 그림은 요청 뒤에 따로 옵니다 — 그 사이 움직인 덮개에 칸이 덜 가려지지 않게 그림을 받은 때 한 번 더 재어 둘 다 칠합니다(Sentry PixelCopyStrategy와 같은 때)
+                val again = if (Build.VERSION.SDK_INT >= 26) maskRects(root, c) else emptyList()
+                for (r in masks + again) canvas.drawRect(r[0] / density, r[1] / density, r[2] / density, r[3] / density, black)
                 work.post { encode(bitmap, w, h, t, name, fresh) }
             } else bitmap.recycle()
         }

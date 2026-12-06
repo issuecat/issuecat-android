@@ -8,7 +8,7 @@ Maven Central에 있습니다. 앱 모듈의 `build.gradle.kts`에 한 줄을 �
 
 ```kotlin
 dependencies {
-    implementation("com.issuecat:issuecat-android:1.5.0")
+    implementation("com.issuecat:issuecat-android:1.5.1")
 }
 ```
 
@@ -53,7 +53,7 @@ Issuecat.shakeToReport = false   // 앱 설정 화면의 스위치에서(configu
 
 ## 이용 기록과 화면 녹화
 
-`IssuecatUsage`를 켜면 화면 녹화도 같은 방문으로 같이 켜집니다. 녹화를 할지·얼마나(모든 방문·일부만·오류가 난 방문만·끄기)·무엇을 가릴지는 Issuecat 운영 화면 설정(기록 수집 › 녹화 양·화면 가림)을 앱이 켤 때 받아 따릅니다 — 바꿀 때 앱 새 판이 필요 없습니다.
+`IssuecatUsage`를 켜면 화면 녹화도 같은 방문으로 함께 들어갑니다 — 단 녹화는 운영 화면에서 켠 서비스만입니다(새 서비스는 「녹화 양 — 끄기」로 시작, 방문 녹화 화면의 「녹화 켜기」 한 번). 녹화를 할지·얼마나(모든 방문·일부만·오류가 난 방문만·끄기)·무엇을 가릴지는 Issuecat 운영 화면 설정(기록 수집 › 녹화 양·화면 가림)을 앱이 켤 때 받아 따릅니다 — 바꿀 때 앱 새 판이 필요 없습니다.
 
 ```kotlin
 import com.issuecat.IssuecatUsage
