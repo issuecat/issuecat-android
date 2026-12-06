@@ -8,7 +8,7 @@ Maven Central에 있습니다. 앱 모듈의 `build.gradle.kts`에 한 줄을 �
 
 ```kotlin
 dependencies {
-    implementation("com.issuecat:issuecat-android:1.4.0")
+    implementation("com.issuecat:issuecat-android:1.5.0")
 }
 ```
 
@@ -51,13 +51,29 @@ Issuecat.shakeToReport = false   // 앱 설정 화면의 스위치에서(configu
 
 가속도 센서로 받고(권한 없음), 화면이 앞에 있을 때만 센서를 켭니다. 한 번 튄 값이 아니라 0.25초 넘게 계속 흔들어야 뜹니다(Square Seismic·Sentry와 같은 기준 — 내려놓기·부딪힘·걷기는 안 뜸). 에뮬레이터는 Extended controls › Virtual sensors에서 흔듭니다. 앱 전체에서 끄려면 `Issuecat.configure(this, installKey = "INSTALL_KEY", shake = false)`입니다.
 
+## 이용 기록과 화면 녹화
+
+`IssuecatUsage`를 켜면 화면 녹화도 같은 방문으로 같이 켜집니다. 녹화를 할지·얼마나(모든 방문·일부만·오류가 난 방문만·끄기)·무엇을 가릴지는 Issuecat 운영 화면 설정(기록 수집 › 녹화 양·화면 가림)을 앱이 켤 때 받아 따릅니다 — 바꿀 때 앱 새 판이 필요 없습니다.
+
+```kotlin
+import com.issuecat.IssuecatUsage
+
+IssuecatUsage.configure(this, origin = "https://issuecat.com", installKey = "INSTALL_KEY", app = "my-app-android", userAgent = "MyApp-Android/1.0")
+IssuecatUsage.screen("/home")   // 화면이 바뀔 때 — 「이 화면은 녹화하지 않기」도 이 이름으로 맞춥니다
+```
+
+- 비밀번호 칸과, `autofillHints`를 비밀번호·카드번호·카드 보안 코드로 단 칸은 늘 검게 칠합니다. 그 밖에 가릴 뷰는 `IssuecatReplay.hide(view)`, 또는 뷰의 `tag`(글)·`contentDescription`·id 이름을 운영 화면 「가릴 곳 더하기」에 `#`을 붙여 적습니다(예: `#api-key`).
+- 「엄격」이면 글자 칸(TextView·EditText)을 모두 칠하고, Jetpack Compose 화면은 통째로 칠합니다.
+- 앱 안 웹 화면(WebView·GeckoView)은 늘 통째로 칠합니다. 보여도 되면 `IssuecatReplay.maskWebViews = false` 또는 `IssuecatReplay.show(webView)`.
+- 녹화만 멈추려면 `IssuecatReplay.stop()`. R8 규칙은 패키지에 들어 있습니다.
+
 ## 들어 있는 것
 
 | 객체 | 하는 일 |
 | --- | --- |
 | `Issuecat` | 문의 창 열기 (`Issuecat.open(activity)`) |
 | `IssuecatUsage` | 앱 이용 기록 보내기 |
-| `IssuecatReplay` | (선택) 앱 화면 녹화 |
+| `IssuecatReplay` | 앱 화면 녹화(운영 화면 설정을 따름) |
 | `IssuecatReport` | 앱이 문제 신고 창을 직접 그릴 때 신고 보내기 |
 | `IssuecatInbox` | 앱이 직접 그릴 때 운영자 답 읽기·답장 |
 | `IssuecatPush` | 답 푸시용 기기 토큰 등록 |

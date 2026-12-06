@@ -6,7 +6,9 @@ package com.issuecat
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.pm.ApplicationInfo
 import android.os.Process
+import android.provider.Settings
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -30,6 +32,13 @@ object IssuecatUsage {
     private val linkedListener = SharedPreferences.OnSharedPreferenceChangeListener { sp, key -> if (key == null || key == "user") followLinked(sp, onlyLogin = false) }
 
     private var test = false
+    /**
+     * 이 앱이 시험판으로 도나 — 묶음의 pre로 보내면 Issuecat이 이 기기를 손님 숫자에서 뺍니다(「우리 팀 포함」으로 다시 봅니다). 정식판은 null.
+     * "robot": 플레이 사전 출시 보고서·Firebase Test Lab 기기(시스템 설정 firebase.test.lab) · "dev": 디버그 빌드(android:debuggable).
+     * 문의·신고는 이 값과 상관없이 신고함에 그대로 갑니다.
+     */
+    var buildKind: String? = null
+        private set
 
     /**
      * 앱이 켜질 때 한 번(Application.onCreate). userAgent는 앱 이름이 든 값(okhttp·curl 같은 기본 이름표는 로봇으로 셉니다).
@@ -47,14 +56,48 @@ object IssuecatUsage {
         deviceId = prefs.getString("device", null) ?: UUID.randomUUID().toString().also {
             prefs.edit().putString("device", it).apply()   // 기기 번호: 처음 한 번 만들어 저장
         }
+        buildKind = when {
+            runCatching { Settings.System.getString(context.contentResolver, "firebase.test.lab") == "true" }.getOrDefault(false) -> "robot"
+            context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 -> "dev"
+            else -> null
+        }
         val saved = JSONArray(prefs.getString("pending", "[]"))
         for (k in 0 until saved.length()) pending.add(saved.getJSONObject(k))
+        startReplay(context, origin, installKey, app, userAgent)
         if (linkedUser == null) {
             val sp = context.getSharedPreferences(IssuecatUsageOld.USER_PREFS, Context.MODE_PRIVATE)
             linkedUser = sp
             sp.registerOnSharedPreferenceChangeListener(linkedListener)
             followLinked(sp, onlyLogin = true)   // 상담창 SDK가 이 실행에서 먼저 로그인을 알렸으면 지금 그 사람을 집습니다
         }
+    }
+
+    /** 화면 녹화 파일(IssuecatReplay.kt)이 같은 앱에 있으면 같은 방문 번호로 녹화를 켭니다 — 녹화를 할지·얼마나·무엇을 가릴지는 녹화 파일이
+     *  운영 화면 설정(기록 수집 › 녹화 양·화면 가림)을 받아 따릅니다. 녹화 파일이 없으면 아무 일도 없습니다(두 파일이 서로를 몰라도 컴파일됩니다). */
+    private var replay: Class<*>? = null
+    private fun startReplay(context: Context, origin: String, installKey: String, app: String, userAgent: String) {
+        val cls = runCatching { Class.forName("com.issuecat.IssuecatReplay") }.getOrNull() ?: return
+        replay = cls
+        val visit: () -> Pair<String, String> = { ids }
+        runCatching {
+            cls.getMethod("issuecatAutoStart", Context::class.java, String::class.java, String::class.java, String::class.java, String::class.java, Function0::class.java)
+                .invoke(null, context, origin, installKey, app, userAgent, visit)
+        }
+    }
+    private fun tellReplay(method: String, vararg args: String) {
+        val cls = replay ?: return
+        runCatching { if (args.isEmpty()) cls.getMethod(method).invoke(null) else cls.getMethod(method, String::class.java).invoke(null, args[0]) }
+    }
+
+    /** 문제가 났다고 녹화에 알립니다(녹화 양 「오류가 난 방문만」에서 이 방문을 앞 30초부터 보냅니다). \$error·실패한 \$api(5xx·인터넷 없음)·실패한 작업은 저절로 알립니다. */
+    fun trouble() = tellReplay("trouble")
+
+    private fun isTrouble(name: String, props: Map<String, Any?>?): Boolean = when (name) {
+        "\$error" -> true
+        "\$op" -> props?.get("phase") == "fail"
+        "\$api" -> props?.get("error") != null ||
+            ((props?.get("status") as? Number)?.toInt()?.let { it == 0 || it >= 500 } ?: (props?.get("ok") == false))
+        else -> false
     }
 
     /** 상담창 SDK가 이 실행에서 시험 표시를 켰나(나누는 자리의 "test" — 지난 실행 값은 pid로 거릅니다) */
@@ -86,6 +129,7 @@ object IssuecatUsage {
         if (props != null) event.put("x", JSONObject(props))
         pending.add(event)
         savePending()
+        if (isTrouble(name, props)) tellReplay("trouble")
     }
 
     /** 쌓인 줄을 기기에 적습니다(synchronized 안에서만 부릅니다) */
@@ -94,6 +138,7 @@ object IssuecatUsage {
     /** 화면이 바뀔 때. 상담창(Issuecat.kt)도 넣었다면 이 이름이 신고의 「앱 화면」으로도 붙습니다(나누는 자리의 "screen" — Issuecat.setScreen과 같은 값). */
     fun screen(path: String, title: String? = null) {
         track("\$pageview", path, title?.let { mapOf("title" to it) })
+        tellReplay("screen", path)
         linkedUser?.edit()?.putString("screen", JSONObject().put("name", path.take(200)).put("pid", Process.myPid()).toString())?.apply()
     }
 
@@ -159,6 +204,7 @@ object IssuecatUsage {
                 .put("sent", System.currentTimeMillis())
                 .put("e", JSONArray(take))
                 .apply { if (test || linkedTestOn()) put("test", true) }
+                .apply { buildKind?.let { put("pre", it) } }
                 .toString()
             take to json
         }

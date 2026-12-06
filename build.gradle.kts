@@ -8,12 +8,12 @@ plugins {
 }
 
 group = "com.issuecat"
-version = "1.4.0"
+version = "1.5.0"
 
 android {
     namespace = "com.issuecat"
     compileSdk = 36
-    defaultConfig { minSdk = 24 }
+    defaultConfig { minSdk = 24; consumerProguardFiles("consumer-rules.pro") }   // 앱이 R8을 켜도 행동 보내기가 이름으로 찾는 녹화를 남깁니다
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
     publishing { singleVariant("release") { withSourcesJar(); withJavadocJar() } }
