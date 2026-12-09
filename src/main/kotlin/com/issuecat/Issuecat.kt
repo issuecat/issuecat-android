@@ -81,7 +81,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 object Issuecat {
-    const val VERSION = "1.5.2"
+    const val VERSION = "1.5.3"
 
     private val main = Handler(Looper.getMainLooper())
     private lateinit var appContext: Context
