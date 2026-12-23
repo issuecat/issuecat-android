@@ -4,9 +4,13 @@
 // 상담창(Issuecat.kt)도 넣었다면 Issuecat.identify·Issuecat.reset 한 번으로 여기도 같이 바뀝니다(이 파일의 identify·reset을 따로 안 불러도 됩니다).
 package com.issuecat
 
+import android.app.Activity
+import android.app.ActivityManager
+import android.app.Application
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
+import android.os.Bundle
 import android.os.Process
 import android.provider.Settings
 import org.json.JSONArray
@@ -30,6 +34,55 @@ object IssuecatUsage {
     private var linkedUser: SharedPreferences? = null
     /** 상담창 SDK(Issuecat.kt)의 로그인·로그아웃을 듣는다 — SharedPreferences는 듣는 것을 약하게 쥐어서 여기 쥐어 둡니다 */
     private val linkedListener = SharedPreferences.OnSharedPreferenceChangeListener { sp, key -> if (key == null || key == "user") followLinked(sp, onlyLogin = false) }
+
+    /**
+     * 이번 실행에서 configure를 부른 때 — 사람이 앱 화면을 처음 연 뒤에는 null. 휴대폰은 푸시(FCM)·예약 작업(WorkManager)으로 사람 없이도 앱을 켜고, 이때도 Application.onCreate가 돕니다.
+     * 화면(Activity)이 처음 보인 때부터 방문입니다 — 그 전에 남긴 줄에는 배경 표시(\$background)를 답니다.
+     * 순정: PostHog Android(MIT)의 앱 열림 판정(화면이 처음 시작될 때) + Sentry Android(MIT)의 isForegroundImportance(지금 앞에 있는 앱인가).
+     */
+    private var launchedAt: Long? = System.currentTimeMillis()
+    private var recorded = false                          // 이번 실행에서 줄을 하나라도 남겼나 — 남긴 것이 없으면 새로 열 방문도 없습니다
+    private val opening = mutableMapOf<String, Pair<String, Map<String, Any?>?>>()   // 앱이 마지막으로 남긴 시작 줄·화면 — 방문을 새로 열 때 다시 남깁니다(시작 줄은 앱이 안 남겼어도 늘)
+    /** 켜지고 이 안에 화면이 보이면 보통 켜기(쌓인 줄이 이 방문의 첫 줄), 넘으면 뒤에서 켜져 있던 앱(화면이 보인 때부터 새 방문). 그때까지는 보내기도 미룹니다 */
+    private const val LAUNCH_GRACE_MS = 2000L
+    private var watching = false
+
+    private fun watchFirstScreen(context: Context) {
+        val application = context.applicationContext as? Application
+        if (watching || launchedAt == null) return
+        watching = true
+        launchedAt = System.currentTimeMillis()
+        if (application == null || context is Activity) return opened()
+        application.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+            private fun seen() { application.unregisterActivityLifecycleCallbacks(this); opened() }
+            override fun onActivityStarted(activity: Activity) = seen()
+            override fun onActivityResumed(activity: Activity) = seen()
+            override fun onActivityCreated(activity: Activity, state: Bundle?) {}
+            override fun onActivityPaused(activity: Activity) {}
+            override fun onActivityStopped(activity: Activity) {}
+            override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) {}
+            override fun onActivityDestroyed(activity: Activity) {}
+        })
+        // 앱을 쓰는 중에 늦게 부른 configure(화면의 onResume·동의를 받은 뒤·다른 스레드)는 화면 시작 알림이 이미 지나갔습니다 — 지금 앞에 있는 앱이면 이미 연 것입니다
+        val now = ActivityManager.RunningAppProcessInfo().also { ActivityManager.getMyMemoryState(it) }
+        if (now.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) opened()
+    }
+
+    /** 사람이 앱 화면을 처음 열었습니다. 보통 켜기면 켜진 뒤 쌓인 줄이 이 방문의 첫 줄이고(배경 표시를 뗌), 뒤에서 켜져 있던 앱이면 지금부터 새 방문입니다. */
+    @Synchronized
+    private fun opened() {
+        val launched = launchedAt ?: return
+        launchedAt = null
+        if (recorded && System.currentTimeMillis() - launched > LAUNCH_GRACE_MS) {
+            sessionId = UUID.randomUUID().toString()
+            val start = opening["\$session_start"]
+            track("\$session_start", start?.first ?: "", start?.second)
+            opening["\$pageview"]?.let { (path, props) -> track("\$pageview", path, props) }
+            return
+        }
+        for (e in pending) if (e.optString("s") == sessionId) e.optJSONObject("x")?.let { x -> x.remove("\$background"); if (x.length() == 0) e.remove("x") }
+        savePending()
+    }
 
     private var test = false
     /**
@@ -63,6 +116,7 @@ object IssuecatUsage {
         }
         val saved = JSONArray(prefs.getString("pending", "[]"))
         for (k in 0 until saved.length()) pending.add(saved.getJSONObject(k))
+        watchFirstScreen(context)
         startReplay(context, origin, installKey, app, userAgent)
         if (linkedUser == null) {
             val sp = context.getSharedPreferences(IssuecatUsageOld.USER_PREFS, Context.MODE_PRIVATE)
@@ -118,6 +172,7 @@ object IssuecatUsage {
     @Synchronized
     fun track(name: String, path: String = "", props: Map<String, Any?>? = null) {
         if (stopped) return
+        recorded = true
         val event = JSONObject()
             .put("n", name)
             .put("t", System.currentTimeMillis())
@@ -126,7 +181,9 @@ object IssuecatUsage {
             .put("s", sessionId)                           // 줄마다 그때의 방문·기기와
             .put("u", userId ?: JSONObject.NULL)           // 사람 — 로그아웃·다음 실행 뒤에 보내도 그대로입니다
         if (deviceId.isNotEmpty()) event.put("a", deviceId)
-        if (props != null) event.put("x", JSONObject(props))
+        if (name == "\$session_start" || name == "\$pageview") opening[name] = path to props
+        val x = if (launchedAt == null) props else props.orEmpty() + ("\$background" to true)
+        if (x != null) event.put("x", JSONObject(x))
         pending.add(event)
         savePending()
         if (isTrouble(name, props)) tellReplay("trouble")
@@ -193,6 +250,8 @@ object IssuecatUsage {
      * 응답 코드를 돌려줍니다(0은 인터넷 없음, null은 보낼 것 없음).
      */
     fun flush(): Int? {
+        val wait = synchronized(this) { if (endpoint.isEmpty() || pending.isEmpty()) null else launchedAt?.let { it + LAUNCH_GRACE_MS - System.currentTimeMillis() } } ?: 0
+        if (wait > 0) Thread.sleep(minOf(wait, LAUNCH_GRACE_MS))
         val (batch, body) = synchronized(this) {
             if (stopped || endpoint.isEmpty() || pending.isEmpty()) return null
             val take = pending.take(500)

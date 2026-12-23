@@ -8,7 +8,7 @@ plugins {
 }
 
 group = "com.issuecat"
-version = "1.5.3"
+version = "1.5.4"
 
 android {
     namespace = "com.issuecat"
